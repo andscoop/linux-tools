@@ -97,33 +97,23 @@ def tray():
     ind = AI.Indicator.new("monitor-tools", "video-display-symbolic", AI.IndicatorCategory.HARDWARE)
     ind.set_status(AI.IndicatorStatus.ACTIVE)
 
-    def build():
-        m = Gtk.Menu(); held = HOLD.exists()
-        def add(label, fn):
-            i = Gtk.MenuItem(label=label); i.connect("activate", lambda _: fn()); m.append(i)
-        h = Gtk.MenuItem(label="Layout held — auto-switch paused" if held else "Auto layout on")
-        h.set_sensitive(False); m.append(h); m.append(Gtk.SeparatorMenuItem())
-        add("Mac on Dell — keep current layout", lambda: run("kvm", "mac", "--keep"))
-        add("MSI only (Mac on Dell)", lambda: run("kvm", "mac"))
-        add("Both monitors (PC on Dell)", lambda: run("kvm", "pc"))
+    def dell_here():
+        return any(m.get("model") == DELL_MODEL for m in current())
+
+    def build(here):
+        m = Gtk.Menu()
+        for label, target, on in (("PC on Dell", "pc", here), ("Mac on Dell", "mac", not here)):
+            i = Gtk.MenuItem(label=("● " if on else "   ") + label)
+            i.connect("activate", lambda _, t=target: run("kvm", t)); m.append(i)
         m.append(Gtk.SeparatorMenuItem())
-        add("Resume auto layout" if held else "Hold current layout",
-            lambda: run("hold", "off" if held else "on"))
-        sub = Gtk.Menu(); sm = Gtk.MenuItem(label="Apply profile"); sm.set_submenu(sub); m.append(sm)
-        for p in sorted(DATA.glob("*.json")):
-            i = Gtk.MenuItem(label=p.stem); i.connect("activate", lambda _, n=p.stem: run("apply", n)); sub.append(i)
-        ssub = Gtk.Menu(); sv = Gtk.MenuItem(label="Save current layout as"); sv.set_submenu(ssub); m.append(sv)
-        for p in sorted(DATA.glob("*.json")):
-            i = Gtk.MenuItem(label=p.stem); i.connect("activate", lambda _, n=p.stem: run("save", n)); ssub.append(i)
-        m.append(Gtk.SeparatorMenuItem()); add("Quit", Gtk.main_quit)
+        q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda _: Gtk.main_quit()); m.append(q)
         m.show_all(); return m
 
     state = [None]
     def refresh():
-        held = HOLD.exists()
-        if state[0] != held:
-            state[0] = held; ind.set_menu(build())
-            ind.set_icon_full("changes-prevent-symbolic" if held else "video-display-symbolic", "monitor-tools")
+        here = dell_here()
+        if state[0] != here:
+            state[0] = here; ind.set_menu(build(here))
         return True
     refresh(); GLib.timeout_add_seconds(2, refresh); Gtk.main()
 
