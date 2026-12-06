@@ -8,10 +8,11 @@
   mon watch                            daemon: auto-apply a layout when monitors are plugged/unplugged
   mon tray                             tray menu (needs GTK3 + AyatanaAppIndicator3)
 """
-import json, pathlib, re, subprocess, sys, time
+import fcntl, json, pathlib, re, subprocess, sys, threading, time
 
 DATA = pathlib.Path.home() / ".config/monitor-profiles"
 HOLD = DATA / ".hold"
+LOCK = pathlib.Path.home() / ".cache/mon.lock"   # serialises every ddcutil call (concurrent calls corrupt each other)
 SELF = pathlib.Path(__file__).resolve()
 DELL_MODEL = "DELL U2723QE"
 INPUTS = {"mac": "0x1b", "pc": "0x0f"}   # VCP 0x60: USB-C, DisplayPort-1
@@ -82,13 +83,30 @@ def watch():
 
 
 # ---------- DDC ----------
+_bus = None
+def dell_bus(refresh=False):
+    """I2C bus of the Dell, found once per run (`--model` re-scans every call and is ~1 s slower)."""
+    global _bus
+    if _bus is None or refresh:
+        out = subprocess.run(["ddcutil", "detect", "--brief"], capture_output=True, text=True).stdout
+        _bus = None
+        for block in out.split("Display ")[1:]:
+            m = re.search(r"/dev/i2c-(\d+)", block)
+            if m and DELL_MODEL in block: _bus = m[1]
+    return _bus
+
 def ddc(*args, tries=3):
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
     r = None
     for i in range(tries):
-        r = subprocess.run(["ddcutil", "--model", DELL_MODEL, *args], capture_output=True, text=True)
+        bus = dell_bus(refresh=(i > 0))
+        if bus is None: time.sleep(1); continue
+        with open(LOCK, "w") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            r = subprocess.run(["ddcutil", "--bus", bus, *args], capture_output=True, text=True)
         if r.returncode == 0: break
         time.sleep(1)
-    return r
+    return r or subprocess.CompletedProcess([], 1, "", "Dell not found")
 
 def getvcp(code):
     """Last byte of a VCP value (the 'sl' byte), or None if the monitor did not answer."""
@@ -172,32 +190,23 @@ def tray():
     gi.require_version("Gtk", "3.0"); gi.require_version("AyatanaAppIndicator3", "0.1")
     from gi.repository import Gtk, GLib, AyatanaAppIndicator3 as AI
 
-    def run(*a): subprocess.Popen([sys.executable, str(SELF), *a])
+    def run(*a):
+        def work():
+            r = subprocess.run([sys.executable, str(SELF), *a], capture_output=True, text=True)
+            lines = (r.stdout + r.stderr).strip().splitlines()
+            subprocess.run(["notify-send", "-a", "mon", " ".join(a), lines[-1] if lines else "done"])
+        threading.Thread(target=work, daemon=True).start()
+
     ind = AI.Indicator.new("mon", "video-display-symbolic", AI.IndicatorCategory.HARDWARE)
     ind.set_status(AI.IndicatorStatus.ACTIVE)
-
-    def build(st):
-        pbp_on, cur = st
-        m = Gtk.Menu()
-        label = "Dell: PBP (PC left, Mac right)" if pbp_on else {"pc": "Dell: PC", "mac": "Dell: Mac"}.get(cur, "Dell: unknown")
-        status = Gtk.MenuItem(label=label); status.set_sensitive(False); m.append(status)
-        m.append(Gtk.SeparatorMenuItem())
-        for text, args, enabled in (("Display Toggle", ("display", "toggle"), not pbp_on),
-                                    ("PBP Toggle", ("pbp", "toggle"), True),
-                                    ("KVM Toggle", ("kvm", "toggle"), bool(pbp_on))):
-            i = Gtk.MenuItem(label=text); i.set_sensitive(enabled)
-            i.connect("activate", lambda _, a=args: run(*a)); m.append(i)
-        m.append(Gtk.SeparatorMenuItem())
-        q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda _: Gtk.main_quit()); m.append(q)
-        m.show_all(); return m
-
-    state = [object()]
-    def refresh():
-        st = (pbp_active(), current_input())
-        if state[0] != st:
-            state[0] = st; ind.set_menu(build(st))
-        return True
-    refresh(); GLib.timeout_add_seconds(5, refresh); Gtk.main()
+    m = Gtk.Menu()
+    for text, args in (("Display Toggle", ("display", "toggle")), ("PBP Toggle", ("pbp", "toggle")),
+                       ("KVM Toggle", ("kvm", "toggle"))):
+        i = Gtk.MenuItem(label=text); i.connect("activate", lambda _, a=args: run(*a)); m.append(i)
+    m.append(Gtk.SeparatorMenuItem())
+    q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda _: Gtk.main_quit()); m.append(q)
+    m.show_all(); ind.set_menu(m)
+    Gtk.main()
 
 
 def main():
