@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""mon: Dell U2723QE input / PBP / KVM control and COSMIC layout profiles.
+
+  mon display toggle|pc|mac [--keep]   switch the whole Dell between PC and Mac (single-input mode)
+  mon pbp toggle|on|off                split the Dell 50/50: PC on the left, Mac on the right
+  mon kvm toggle                       in PBP mode, move the keyboard/mouse (USB) to the other machine
+  mon layout save|apply NAME | auto | hold on|off | list | show NAME
+  mon watch                            daemon: auto-apply a layout when monitors are plugged/unplugged
+  mon tray                             tray menu (needs GTK3 + AyatanaAppIndicator3)
+"""
+import json, pathlib, re, subprocess, sys, time
+
+DATA = pathlib.Path.home() / ".config/monitor-profiles"
+HOLD = DATA / ".hold"
+SELF = pathlib.Path(__file__).resolve()
+DELL_MODEL = "DELL U2723QE"
+INPUTS = {"mac": "0x1b", "pc": "0x0f"}   # VCP 0x60: USB-C, DisplayPort-1
+PBP_ON = "0x24"                          # VCP 0xE9: PBP (0x0 = off)
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+# ---------- layout ----------
+def current():
+    out = ANSI.sub("", subprocess.check_output(["cosmic-randr", "list"], text=True))
+    mons, cur = [], None
+    for line in out.splitlines():
+        m = re.match(r"^(\S+) \((enabled|disabled)\)", line)
+        if m:
+            cur = {"connector": m[1], "enabled": m[2] == "enabled"}; mons.append(cur); continue
+        if cur is None: continue
+        s = line.strip()
+        if s.startswith("Model:"): cur["model"] = s[6:].strip()
+        elif s.startswith("Position:"): cur["x"], cur["y"] = map(int, s[9:].strip().split(","))
+        elif s.startswith("Scale:"): cur["scale"] = int(s[6:].strip().rstrip("%")) / 100
+        elif s.startswith("Transform:"): cur["transform"] = s[10:].strip()
+        elif s.startswith("Xwayland primary:"): cur["primary"] = s.endswith("true")
+        elif "(current)" in s:
+            m = re.match(r"(\d+)x(\d+) @\s*([\d.]+) Hz", s)
+            cur["w"], cur["h"], cur["hz"] = int(m[1]), int(m[2]), float(m[3])
+    return mons
+
+def randr(*a):
+    r = subprocess.run(["cosmic-randr", *map(str, a)], capture_output=True, text=True)
+    if r.returncode: print("FAILED:", a, r.stderr.strip())
+
+def load(name): return json.loads((DATA / f"{name}.json").read_text())
+
+def apply(name):
+    live = {m["model"]: m for m in current()}
+    for p in load(name):
+        m = live.get(p["model"])
+        if not m: print("not connected:", p["model"]); continue
+        c = m["connector"]
+        if not p["enabled"]: randr("disable", c); continue
+        randr("enable", c)
+        randr("mode", c, p["w"], p["h"], "--refresh", p["hz"], "--scale", p["scale"],
+              "--transform", p["transform"], "--pos-x", p["x"], "--pos-y", p["y"])
+        if p.get("primary"): randr("xwayland", "--primary", c)
+    print("applied", name)
+
+def auto():
+    if HOLD.exists(): print("hold active, skipping"); return
+    models = {m["model"] for m in current()}
+    for f in sorted(DATA.glob("*.json")):
+        if f.stem == "pbp": continue   # only applied by `mon pbp on`
+        if {m["model"] for m in json.loads(f.read_text())} == models:
+            return apply(f.stem)
+    print("no profile matches", models)
+
+def hold(on):
+    if on: HOLD.touch(); print("layout held: auto-switching paused")
+    else: HOLD.unlink(missing_ok=True); print("hold off"); auto()
+
+def watch():
+    last = None
+    while True:
+        sig = sorted(m["connector"] + m["model"] for m in current())
+        if sig != last:
+            time.sleep(2); auto()
+            last = sorted(m["connector"] + m["model"] for m in current())
+        time.sleep(3)
+
+
+# ---------- DDC ----------
+def ddc(*args, tries=3):
+    r = None
+    for i in range(tries):
+        r = subprocess.run(["ddcutil", "--model", DELL_MODEL, *args], capture_output=True, text=True)
+        if r.returncode == 0: break
+        time.sleep(1)
+    return r
+
+def getvcp(code):
+    """Last byte of a VCP value (the 'sl' byte), or None if the monitor did not answer."""
+    r = ddc("getvcp", code, "--brief")
+    m = re.search(r"x([0-9a-fA-F]{2})\s*$", r.stdout.strip()) if r.returncode == 0 else None
+    return int(m[1], 16) if m else None
+
+def setvcp(code, val):
+    # The Dell often stops answering while it changes mode, so a failed write is not an error here.
+    ddc("setvcp", code, val, tries=1)
+
+def set_confirmed(code, val, attempts=4):
+    """Write a VCP value and re-send it until it reads back; the Dell drops writes while it is busy."""
+    want = int(val, 16)
+    for _ in range(attempts):
+        setvcp(code, val)
+        if wait_until(lambda: getvcp(code) == want, 5): return True
+    return False
+
+def wait_until(fn, timeout=12):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if fn(): return True
+        except Exception: pass
+        time.sleep(0.5)
+    return False
+
+def dell_width():
+    return next((m.get("w") for m in current() if m.get("model") == DELL_MODEL), None)
+
+def pbp_active():
+    v = getvcp("E9")
+    return None if v is None else v != 0
+
+def current_input():
+    """'pc' or 'mac' (the input shown in single mode / on the left in PBP)."""
+    return {int(v, 16): k for k, v in INPUTS.items()}.get(getvcp("60"))
+
+
+# ---------- display (single input) ----------
+def display(target, keep=False):
+    if pbp_active():
+        sys.exit("PBP is on. Run `mon pbp off` first, or use `mon kvm toggle` to move the keyboard.")
+    if target == "toggle":
+        cur = current_input()
+        if cur is None: sys.exit("could not read the Dell's current input")
+        target = "mac" if cur == "pc" else "pc"
+    if keep: hold(True)
+    setvcp("60", INPUTS[target]); print("display ->", target)
+
+
+# ---------- PBP ----------
+def pbp(action):
+    on = pbp_active()
+    if on is None: sys.exit("could not read the Dell's PBP state")
+    if action == "toggle": action = "off" if on else "on"
+    if action == "on":
+        if on: return print("PBP already on")
+        if not set_confirmed("E9", PBP_ON): sys.exit("monitor did not enter PBP")
+        wait_until(lambda: dell_width() == 1920)   # monitor now offers a half-width mode
+        if (DATA / "pbp.json").exists() and not HOLD.exists(): apply("pbp")
+        print("PBP on: PC left, Mac right")
+    else:
+        if not on: return print("PBP already off")
+        if not set_confirmed("E9", "0x0"): sys.exit("monitor did not leave PBP")
+        wait_until(lambda: (dell_width() or 0) > 1920)
+        auto(); print("PBP off")
+
+
+# ---------- KVM (USB) ----------
+def kvm():
+    if not pbp_active():
+        sys.exit("KVM toggle only works in PBP mode (`mon pbp on`). In single mode the keyboard follows the input: `mon display toggle`.")
+    setvcp("E7", "0xFF00"); print("USB switched to the other machine")
+
+
+# ---------- tray ----------
+def tray():
+    import gi
+    gi.require_version("Gtk", "3.0"); gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import Gtk, GLib, AyatanaAppIndicator3 as AI
+
+    def run(*a): subprocess.Popen([sys.executable, str(SELF), *a])
+    ind = AI.Indicator.new("mon", "video-display-symbolic", AI.IndicatorCategory.HARDWARE)
+    ind.set_status(AI.IndicatorStatus.ACTIVE)
+
+    def build(st):
+        pbp_on, cur = st
+        m = Gtk.Menu()
+        label = "Dell: PBP (PC left, Mac right)" if pbp_on else {"pc": "Dell: PC", "mac": "Dell: Mac"}.get(cur, "Dell: unknown")
+        status = Gtk.MenuItem(label=label); status.set_sensitive(False); m.append(status)
+        m.append(Gtk.SeparatorMenuItem())
+        for text, args, enabled in (("Display Toggle", ("display", "toggle"), not pbp_on),
+                                    ("PBP Toggle", ("pbp", "toggle"), True),
+                                    ("KVM Toggle", ("kvm", "toggle"), bool(pbp_on))):
+            i = Gtk.MenuItem(label=text); i.set_sensitive(enabled)
+            i.connect("activate", lambda _, a=args: run(*a)); m.append(i)
+        m.append(Gtk.SeparatorMenuItem())
+        q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda _: Gtk.main_quit()); m.append(q)
+        m.show_all(); return m
+
+    state = [object()]
+    def refresh():
+        st = (pbp_active(), current_input())
+        if state[0] != st:
+            state[0] = st; ind.set_menu(build(st))
+        return True
+    refresh(); GLib.timeout_add_seconds(5, refresh); Gtk.main()
+
+
+def main():
+    a = sys.argv[1:]; DATA.mkdir(parents=True, exist_ok=True)
+    cmd, sub = (a + ["", ""])[:2]
+    keep = "--keep" in a
+    if cmd == "display" and sub in ("toggle", "pc", "mac"): display(sub, keep)
+    elif cmd == "pbp" and sub in ("toggle", "on", "off"): pbp(sub)
+    elif cmd == "kvm" and sub == "toggle": kvm()
+    elif cmd == "layout" and sub == "list": [print(p.stem) for p in sorted(DATA.glob("*.json"))]
+    elif cmd == "layout" and sub == "show" and len(a) > 2: print((DATA / f"{a[2]}.json").read_text())
+    elif cmd == "layout" and sub == "save" and len(a) > 2:
+        (DATA / f"{a[2]}.json").write_text(json.dumps(current(), indent=2)); print("saved", a[2])
+    elif cmd == "layout" and sub == "apply" and len(a) > 2: apply(a[2])
+    elif cmd == "layout" and sub == "auto": auto()
+    elif cmd == "layout" and sub in ("hold",) and len(a) > 2: hold(a[2] == "on")
+    elif cmd == "watch": watch()
+    elif cmd == "tray": tray()
+    else: print(__doc__)
+
+if __name__ == "__main__": main()

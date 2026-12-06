@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Symlink the program into ~/.local/bin, install the hotplug service and tray autostart.
+# Link `mon` into ~/.local/bin, install the hotplug service, tray autostart and launcher entries.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p ~/.local/bin ~/.config/systemd/user ~/.config/autostart
-ln -sf "$here/monitor-tools" ~/.local/bin/monitor-tools
-cp "$here/monitor-tools-watch.service" ~/.config/systemd/user/
-cp "$here/monitor-tools-tray.desktop" ~/.config/autostart/
-mkdir -p ~/.local/share/applications
-sed "s|@HOME@|$HOME|" "$here/switch-monitor.desktop" > ~/.local/share/applications/switch-monitor.desktop
+mkdir -p ~/.local/bin ~/.config/systemd/user ~/.config/autostart ~/.local/share/applications
+ln -sf "$here/mon" ~/.local/bin/mon
+cp "$here/mon-watch.service" ~/.config/systemd/user/
+cp "$here/mon-tray.desktop" ~/.config/autostart/
+for f in "$here"/mon-*-toggle.desktop; do
+  sed "s|@HOME@|$HOME|" "$f" > ~/.local/share/applications/"$(basename "$f")"
+done
 systemctl --user daemon-reload
-systemctl --user enable --now monitor-tools-watch.service
-echo "installed. start the tray now with: nohup monitor-tools tray >/dev/null 2>&1 &"
+systemctl --user enable --now mon-watch.service
+echo "installed. start the tray now with: nohup mon tray >/dev/null 2>&1 &"

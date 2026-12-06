@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=KVM Toggle
+Comment=In PBP mode, move the keyboard and mouse to the other machine
+Exec=@HOME@/.local/bin/mon kvm toggle
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;
+Keywords=kvm;usb;keyboard;mouse;dell;pbp;

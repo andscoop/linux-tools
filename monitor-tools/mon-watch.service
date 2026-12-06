@@ -2,7 +2,7 @@
 Description=Auto-apply monitor profile on hotplug
 After=graphical-session.target
 [Service]
-ExecStart=%h/.local/bin/monitor-tools watch
+ExecStart=%h/.local/bin/mon watch
 Restart=always
 [Install]
 WantedBy=graphical-session.target

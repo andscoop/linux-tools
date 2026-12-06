@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PBP Toggle
+Comment=Split the Dell 50/50: PC on the left, Mac on the right
+Exec=@HOME@/.local/bin/mon pbp toggle
+Icon=view-dual-symbolic
+Terminal=false
+Categories=Utility;
+Keywords=pbp;split;monitor;dell;mac;pc;

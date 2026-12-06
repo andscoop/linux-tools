@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Switch Monitor
-Comment=Toggle the Dell monitor between PC and Mac
-Exec=@HOME@/.local/bin/monitor-tools kvm toggle
-Icon=video-display
-Terminal=false
-Categories=Utility;
-Keywords=kvm;monitor;dell;switch;input;mac;pc;

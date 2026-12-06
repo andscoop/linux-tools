@@ -1,45 +1,53 @@
-# monitor-tools
+# mon
 
-Tools for sharing one Dell U2723QE (and its built-in KVM) between a Linux PC and a Mac,
-on COSMIC (Wayland):
+Control one Dell U2723QE (with its built-in KVM) shared by a Linux PC and a Mac, from COSMIC (Wayland).
+The command is `mon`.
 
-- **Switch monitor**: one command that reads which computer the Dell is showing and toggles to the other.
-  The USB keyboard and mouse follow the video input.
-- **Layout profiles**: save and restore monitor layouts, matched by monitor model, not connector name.
-- **Tray menu**: shows which computer the Dell is on, with a single "Switch monitor" action.
-- **Launcher entry**: "Switch Monitor" in the COSMIC launcher.
+## Commands
+```
+mon display toggle          switch the whole Dell to whichever computer it is not showing (single-input mode)
+mon display pc|mac [--keep] switch to a specific computer (--keep also holds the layout)
+mon pbp toggle              turn PBP (split screen) on/off: PC on the left, Mac on the right, 50/50
+mon pbp on|off
+mon kvm toggle              in PBP mode only: move the keyboard/mouse (USB) to the other computer
+mon layout save|apply NAME  save / restore a monitor layout (by monitor model, not connector name)
+mon layout auto|list|show NAME
+mon layout hold on|off      pause / resume automatic layout switching
+mon watch                   daemon (installed as a user service)
+mon tray                    tray menu: status line, Display Toggle, PBP Toggle, KVM Toggle
+```
+The launcher (COSMIC launcher) has "Display Toggle", "PBP Toggle" and "KVM Toggle" entries.
 
 ## Install
 ```
 ./install.sh
-nohup monitor-tools tray >/dev/null 2>&1 &   # start the tray now (it autostarts at login)
+nohup mon tray >/dev/null 2>&1 &
 ```
-Requires `cosmic-randr`, `ddcutil` (with I2C access), and for the tray `python3-gi` and
-`gir1.2-ayatanaappindicator3-0.1`. The tray needs COSMIC's status-area applet.
+Needs `cosmic-randr`, `ddcutil` (I2C access), and for the tray `python3-gi` + `gir1.2-ayatanaappindicator3-0.1`.
+Layout profiles are stored in `~/.config/monitor-profiles/*.json` (not in this repo).
 
-## Commands
-```
-monitor-tools kvm toggle          switch the Dell to whichever computer it is not on
-monitor-tools kvm pc|mac [--keep] switch to a specific input (--keep also holds the layout)
-monitor-tools save|apply NAME     save / restore a layout
-monitor-tools auto                apply the profile matching the connected monitors
-monitor-tools hold on|off         pause / resume automatic layout switching
-monitor-tools list | show NAME
-monitor-tools watch               daemon (installed as a user service)
-monitor-tools tray                tray menu
-```
-Profiles are stored in `~/.config/monitor-profiles/*.json` (not in this repo).
+## How it works (DDC/CI VCP codes on the U2723QE)
+These come from testing on one unit plus [a community gist](https://gist.github.com/lainosantos/06d233f6c586305cde67489c2e4a764d).
+They are not documented by Dell.
 
-## How the input switch works
-The Dell's input is DDC/CI VCP `0x60`: `0x0f` is DisplayPort-1 (the PC), `0x1b` is USB-C (the Mac).
-These are hardcoded for a U2723QE. Edit `DELL_MODEL` and `INPUTS` at the top of the script for other monitors.
-In single-input mode the monitor's USB upstream follows the video input. A separate USB-only switch
-exists only in PBP/PIP mode (reported by other users as VCP `0xE7`, mode set by `0xE9`). This tool
-does not use those undocumented codes.
+| Code | Meaning |
+|---|---|
+| `0x60` | Input source: `0x0f` DisplayPort-1 (PC), `0x1b` USB-C (Mac), `0x11` HDMI-1 |
+| `0xE9` | PIP/PBP mode: `0x24` = PBP 50/50, `0x00` = off |
+| `0xE7` = `0xFF00` | PBP/PIP only: move the USB upstream (keyboard/mouse) to the other computer. A trigger, not readable state. |
+| `0xE5` = `0xF001` | PBP/PIP only: swap the two video sources (not used by `mon`) |
+
+- In **single mode** the USB follows the video input, so `display toggle` moves keyboard and mouse too.
+- In **PBP** the left half is the `0x60` input and the right half is the other one. The monitor picked
+  PC left, Mac right on its own. USB stays on the PC until `kvm toggle`.
+- The monitor often drops DDC writes while it changes mode (`maximum retries exceeded`). `mon` re-sends and
+  reads the value back to confirm.
+- `mon pbp on` applies the `pbp` layout profile (Dell at 1920x2160, 150%); `mon pbp off` re-applies the matching
+  desk layout. COSMIC treats the mode change like a display change, so windows can move to a different workspace
+  while PBP is on. They return when PBP is turned off.
 
 ## Known limits
-- **The PC keeps the Dell in its display list when the Dell shows the Mac.** The monitor holds its
-  DisplayPort link, so the PC sees no disconnect. The `watch` service therefore cannot react to the
-  switch, and the PC's layout does not change on its own. Windows can end up on a blank screen.
-- From the Mac, the PC's `kvm toggle` is not reachable. Use the Mac-side tool or the monitor's button.
-- The `watch` service reacts to monitors being plugged in or unplugged.
+- Hardcoded for a U2723QE: edit `DELL_MODEL`, `INPUTS`, `PBP_ON` at the top of `mon`.
+- With the Dell showing the Mac, the PC still sees the Dell as connected, so the PC layout does not change on its own.
+- The PC cannot send commands while the Dell is not on its input (single mode), so switch back from the Mac side.
+- `mon layout auto` only reacts when monitors are plugged or unplugged (`mon watch`).
