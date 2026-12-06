@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Monitor Tools
+Exec=monitor-tools tray
+X-GNOME-Autostart-enabled=true
