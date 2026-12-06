@@ -6,7 +6,7 @@
   monitor-tools auto             apply the profile matching the connected monitors
   monitor-tools list | show NAME
   monitor-tools hold on|off      freeze / resume automatic layout switching
-  monitor-tools kvm mac|pc [--keep]   switch the Dell input (--keep also holds the layout)
+  monitor-tools kvm mac|pc|toggle [--keep]   switch the Dell input (--keep also holds the layout)
   monitor-tools watch            daemon: auto-apply on hotplug
   monitor-tools tray             tray menu (needs GTK3 + AyatanaAppIndicator3)
 """
@@ -82,7 +82,21 @@ def watch():
 
 
 # ---------- kvm ----------
+def current_input():
+    """Return 'pc', 'mac' or None, read from the Dell's DDC input source (VCP 0x60)."""
+    r = subprocess.run(["ddcutil", "--model", DELL_MODEL, "getvcp", "60", "--brief"],
+                       capture_output=True, text=True)
+    m = re.search(r"x([0-9a-fA-F]{2})\s*$", r.stdout.strip())
+    code = "0x" + m[1].lower() if m else None
+    return {v: k for k, v in INPUTS.items()}.get(code)
+
+def toggle(keep=False):
+    cur = current_input()
+    if cur is None: sys.exit("could not read the Dell's current input")
+    kvm("mac" if cur == "pc" else "pc", keep)
+
 def kvm(target, keep=False):
+    if target == "toggle": return toggle(keep)
     if keep: hold(True)
     subprocess.run(["ddcutil", "--model", DELL_MODEL, "setvcp", "60", INPUTS[target]], check=True)
 
@@ -97,25 +111,22 @@ def tray():
     ind = AI.Indicator.new("monitor-tools", "video-display-symbolic", AI.IndicatorCategory.HARDWARE)
     ind.set_status(AI.IndicatorStatus.ACTIVE)
 
-    def dell_here():
-        return any(m.get("model") == DELL_MODEL for m in current())
-
-    def build(here):
+    def build(cur):
         m = Gtk.Menu()
-        for label, target, on in (("PC on Dell", "pc", here), ("Mac on Dell", "mac", not here)):
-            i = Gtk.MenuItem(label=("● " if on else "   ") + label)
-            i.connect("activate", lambda _, t=target: run("kvm", t)); m.append(i)
+        status = Gtk.MenuItem(label={"pc": "Dell is on: PC", "mac": "Dell is on: Mac"}.get(cur, "Dell input unknown"))
+        status.set_sensitive(False); m.append(status)
+        sw = Gtk.MenuItem(label="Switch monitor"); sw.connect("activate", lambda _: run("kvm", "toggle")); m.append(sw)
         m.append(Gtk.SeparatorMenuItem())
         q = Gtk.MenuItem(label="Quit"); q.connect("activate", lambda _: Gtk.main_quit()); m.append(q)
         m.show_all(); return m
 
-    state = [None]
+    state = [object()]
     def refresh():
-        here = dell_here()
-        if state[0] != here:
-            state[0] = here; ind.set_menu(build(here))
+        cur = current_input()
+        if state[0] != cur:
+            state[0] = cur; ind.set_menu(build(cur))
         return True
-    refresh(); GLib.timeout_add_seconds(2, refresh); Gtk.main()
+    refresh(); GLib.timeout_add_seconds(5, refresh); Gtk.main()
 
 
 def main():
