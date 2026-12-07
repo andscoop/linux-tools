@@ -14,7 +14,7 @@ mon layout save|apply NAME  save / restore a monitor layout (by monitor model, n
 mon layout auto|list|show NAME
 mon layout hold on|off      pause / resume automatic layout switching
 mon watch                   daemon (installed as a user service)
-mon tray                    tray menu: status line, Display Toggle, PBP Toggle, KVM Toggle
+mon tray                    tray menu: Display Toggle, PBP Toggle, KVM Toggle (results shown as notifications)
 ```
 The launcher (COSMIC launcher) has "Display Toggle", "PBP Toggle" and "KVM Toggle" entries.
 
@@ -35,11 +35,15 @@ They are not documented by Dell.
 | `0x60` | Input source: `0x0f` DisplayPort-1 (PC), `0x1b` USB-C (Mac), `0x11` HDMI-1 |
 | `0xE9` | PIP/PBP mode: `0x24` = PBP 50/50, `0x00` = off |
 | `0xE7` = `0xFF00` | PBP/PIP only: move the USB upstream (keyboard/mouse) to the other computer. A trigger, not readable state. |
-| `0xE5` = `0xF001` | PBP/PIP only: swap the two video sources (not used by `mon`) |
+| `0xE5` = `0xF001` | PBP/PIP only: swap the left and right video sources. A trigger. `mon pbp on` uses it so the PC ends up on the left. |
 
 - In **single mode** the USB follows the video input, so `display toggle` moves keyboard and mouse too.
-- In **PBP** the left half is the `0x60` input and the right half is the other one. The monitor picked
-  PC left, Mac right on its own. USB stays on the PC until `kvm toggle`.
+- In **PBP** the left half is the `0x60` input and the right half is the other one. The monitor puts the input
+  that was active when PBP started on the left, so starting PBP from the Mac puts the Mac on the left.
+  `mon pbp on` therefore reads `0x60` after entering PBP and, if it is not `0x0f` (PC), sends `E5 0xF001` to swap.
+  The rule is the same on both machines. USB stays where it was until `kvm toggle`.
+- Leaving PBP shows the `0x60` input full screen. With the PC on the left that is the PC, so a Mac-side
+  `pbp off` should first set `0x60` to the Mac's input (`0x1b`) or the Mac will go blank.
 - The monitor often drops DDC writes while it changes mode (`maximum retries exceeded`). `mon` re-sends and
   reads the value back to confirm.
 - `mon pbp on` applies the `pbp` layout profile (Dell at 1920x2160, 150%); `mon pbp off` re-applies the matching

@@ -2,7 +2,7 @@
 """mon: Dell U2723QE input / PBP / KVM control and COSMIC layout profiles.
 
   mon display toggle|pc|mac [--keep]   switch the whole Dell between PC and Mac (single-input mode)
-  mon pbp toggle|on|off                split the Dell 50/50: PC on the left, Mac on the right
+  mon pbp toggle|on|off                split the Dell 50/50: PC on the left, Mac on the right (swaps if needed)
   mon kvm toggle                       in PBP mode, move the keyboard/mouse (USB) to the other machine
   mon layout save|apply NAME | auto | hold on|off | list | show NAME
   mon watch                            daemon: auto-apply a layout when monitors are plugged/unplugged
@@ -160,6 +160,16 @@ def display(target, keep=False):
 
 
 # ---------- PBP ----------
+def ensure_pc_left(attempts=3):
+    """The monitor puts the input that was active when PBP started on the left. If that was not the PC
+    (e.g. PBP started from the Mac), swap the two video sources. VCP 0x60 reads the left-hand input."""
+    pc = int(INPUTS["pc"], 16)
+    for _ in range(attempts):
+        if getvcp("60") == pc: return True
+        setvcp("E5", "0xF001")
+        if wait_until(lambda: getvcp("60") == pc, 5): return True
+    return False
+
 def pbp(action):
     on = pbp_active()
     if on is None: sys.exit("could not read the Dell's PBP state")
@@ -167,6 +177,7 @@ def pbp(action):
     if action == "on":
         if on: return print("PBP already on")
         if not set_confirmed("E9", PBP_ON): sys.exit("monitor did not enter PBP")
+        if not ensure_pc_left(): print("warning: could not put the PC on the left")
         wait_until(lambda: dell_width() == 1920)   # monitor now offers a half-width mode
         if (DATA / "pbp.json").exists() and not HOLD.exists(): apply("pbp")
         print("PBP on: PC left, Mac right")
