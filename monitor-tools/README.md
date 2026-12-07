@@ -10,11 +10,13 @@ mon display pc|mac [--keep] switch to a specific computer (--keep also holds the
 mon pbp toggle              turn PBP (split screen) on/off: PC on the left, Mac on the right, 50/50
 mon pbp on|off
 mon kvm toggle              in PBP mode only: move the keyboard/mouse (USB) to the other computer
+mon rotate MONITOR normal|90|180|270   rotate one monitor (model or connector, partial match ok)
 mon layout save|apply NAME  save / restore a monitor layout (by monitor model, not connector name)
 mon layout auto|list|show NAME
 mon layout hold on|off      pause / resume automatic layout switching
 mon watch                   daemon (installed as a user service)
-mon tray                    tray menu: Display Toggle, PBP Toggle, KVM Toggle (results shown as notifications)
+mon tray                    tray menu: Display Toggle, PBP Toggle, KVM Toggle, and a Rotate submenu per monitor
+                            (results shown as notifications; the menu rebuilds itself when monitors change)
 ```
 The launcher (COSMIC launcher) has "Display Toggle", "PBP Toggle" and "KVM Toggle" entries.
 
@@ -49,6 +51,13 @@ They are not documented by Dell.
 - `mon pbp on` applies the `pbp` layout profile (Dell at 1920x2160, 150%); `mon pbp off` re-applies the matching
   desk layout. COSMIC treats the mode change like a display change, so windows can move to a different workspace
   while PBP is on. They return when PBP is turned off.
+
+## Rotation
+`mon rotate` sets the transform with `cosmic-randr`, then re-flows the monitors left to right in their current
+order so they do not overlap, and saves the result into the matching profile (`pbp` while the Dell is split,
+otherwise the profile for the connected monitors). Without that, `mon pbp off` would re-apply an old layout and
+undo the rotation. There is no reliable way on Wayland to ask which monitor the pointer is on, so monitors are
+picked by name.
 
 ## Known limits
 - Hardcoded for a U2723QE: edit `DELL_MODEL`, `INPUTS`, `PBP_ON` at the top of `mon`.
