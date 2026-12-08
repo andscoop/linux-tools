@@ -7,9 +7,10 @@
   mon rotate MONITOR normal|90|180|270 rotate one monitor (match by model or connector); re-flows and saves the layout
   mon layout save|apply NAME | auto | hold on|off | list | show NAME
   mon watch                            daemon: auto-apply a layout when monitors are plugged/unplugged
+  mon vram-reset                       bounce to a text VT and back: frees VRAM cosmic-comp leaks on each PBP toggle
   mon tray                             tray menu (needs GTK3 + AyatanaAppIndicator3)
 """
-import fcntl, json, pathlib, re, subprocess, sys, threading, time
+import fcntl, json, os, pathlib, re, subprocess, sys, threading, time
 
 DATA = pathlib.Path.home() / ".config/monitor-profiles"
 HOLD = DATA / ".hold"
@@ -234,16 +235,29 @@ def kvm():
 
 
 # ---------- tray ----------
+# cosmic-comp keeps ~300 MB of VRAM each time the Dell's EDID changes (PBP toggle), upstream
+# pop-os/cosmic-comp#1179. Switching to a text VT and back makes it free it.
+VT_BOUNCE = "v=$(fgconsole); chvt 3; sleep 2; chvt $v"
+
+def vram_reset():
+    # sudo needs a terminal for its password; from the tray, pkexec shows a graphical prompt instead
+    elevate = "sudo" if sys.stdin.isatty() else "pkexec"
+    subprocess.run([elevate, "sh", "-c", VT_BOUNCE], check=True); print("VRAM reset done")
+
+
 def tray():
     import gi
     gi.require_version("Gtk", "3.0"); gi.require_version("AyatanaAppIndicator3", "0.1")
     from gi.repository import Gtk, GLib, AyatanaAppIndicator3 as AI
+
+    refresh_after = [lambda: None]
 
     def run(*a):
         def work():
             r = subprocess.run([sys.executable, str(SELF), *a], capture_output=True, text=True)
             lines = (r.stdout + r.stderr).strip().splitlines()
             subprocess.run(["notify-send", "-a", "mon", " ".join(a), lines[-1] if lines else "done"])
+            refresh_after[0]()
         threading.Thread(target=work, daemon=True).start()
 
     ind = AI.Indicator.new("mon", "video-display-symbolic", AI.IndicatorCategory.HARDWARE)
@@ -252,10 +266,10 @@ def tray():
     def build(mons):
         m = Gtk.Menu()
         for text, args in (("Display Toggle", ("display", "toggle")), ("PBP Toggle", ("pbp", "toggle")),
-                           ("KVM Toggle", ("kvm", "toggle"))):
+                           ("KVM Toggle", ("kvm", "toggle")), ("VRAM Reset", ("vram-reset",))):
             i = Gtk.MenuItem(label=text); i.connect("activate", lambda _, a=args: run(*a)); m.append(i)
         m.append(Gtk.SeparatorMenuItem())
-        for mon in mons:
+        for mon in sorted(mons, key=lambda x: x["model"]):   # fixed order: cosmic-randr's own order shuffles
             if not mon["enabled"]: continue
             sub = Gtk.Menu(); item = Gtk.MenuItem(label=f"Rotate {mon['model']}"); item.set_submenu(sub)
             cur = {"normal": "normal", "rotate90": "90", "rotate180": "180", "rotate270": "270"}.get(mon["transform"])
@@ -268,15 +282,35 @@ def tray():
         m.show_all(); return m
 
     last = [None]
+    pending = [False]
     def refresh():
-        # cosmic-randr is instant and does not touch the Dell's DDC link, so polling it is cheap and safe
+        """Rebuild the menu only if the set of monitors, or a rotation, really changed."""
+        pending[0] = False
         try: mons = current()
-        except Exception: return True
-        sig = [(m["connector"], m["model"], m["enabled"], m["transform"]) for m in mons]
+        except Exception: return False
+        sig = sorted((m["model"], m["enabled"], m["transform"]) for m in mons)   # order-independent
         if sig != last[0]:
             last[0] = sig; ind.set_menu(build(mons))
+        return False
+    def schedule(delay_ms=1200):
+        # a mode change fires several events in a row: wait for them to settle, then refresh once
+        if not pending[0]:
+            pending[0] = True; GLib.timeout_add(delay_ms, refresh)
         return True
-    refresh(); GLib.timeout_add_seconds(3, refresh)
+    refresh()
+
+    # 1) hardware events: the kernel reports display hotplug / mode changes (PBP, plugging a monitor)
+    try:
+        ud = subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        def on_udev(fd, cond):
+            os.read(fd, 65536); schedule(); return True
+        GLib.io_add_watch(ud.stdout.fileno(), GLib.IO_IN, on_udev)
+    except OSError: pass
+    # 2) our own actions (rotate, pbp, display) refresh right after they finish: see run()
+    # 3) slow safety net for changes made elsewhere, e.g. in COSMIC Settings
+    GLib.timeout_add_seconds(30, schedule)
+    refresh_after[0] = lambda: GLib.idle_add(schedule, 300)
     Gtk.main()
 
 
@@ -296,6 +330,7 @@ def main():
     elif cmd == "layout" and sub == "auto": auto()
     elif cmd == "layout" and sub in ("hold",) and len(a) > 2: hold(a[2] == "on")
     elif cmd == "watch": watch()
+    elif cmd == "vram-reset": vram_reset()
     elif cmd == "tray": tray()
     else: print(__doc__)
 

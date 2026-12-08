@@ -15,7 +15,8 @@ mon layout save|apply NAME  save / restore a monitor layout (by monitor model, n
 mon layout auto|list|show NAME
 mon layout hold on|off      pause / resume automatic layout switching
 mon watch                   daemon (installed as a user service)
-mon tray                    tray menu: Display Toggle, PBP Toggle, KVM Toggle, and a Rotate submenu per monitor
+mon vram-reset              bounce to a text VT and back to free VRAM cosmic-comp leaks per PBP toggle (cosmic-comp#1179)
+mon tray                    tray menu: Display Toggle, PBP Toggle, KVM Toggle, VRAM Reset, and a Rotate submenu per monitor
                             (results shown as notifications; the menu rebuilds itself when monitors change)
 ```
 The launcher (COSMIC launcher) has "Display Toggle", "PBP Toggle" and "KVM Toggle" entries.
